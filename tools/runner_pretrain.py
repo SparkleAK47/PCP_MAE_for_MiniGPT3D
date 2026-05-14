@@ -13,7 +13,7 @@ import numpy as np
 from torchvision import transforms
 from datasets import data_transforms
 from pointnet2_ops import pointnet2_utils
-
+from torch.cuda.amp import autocast, GradScaler
 
 class Acc_Metric:
     def __init__(self, acc = 0.):
@@ -104,7 +104,7 @@ def run_net(args, config, train_writer=None, val_writer=None):
     
     if args.resume:
         builder.resume_optimizer(optimizer, args, logger = logger)
-
+    scaler = GradScaler()
 
     # training
     base_model.zero_grad()
@@ -140,21 +140,39 @@ def run_net(args, config, train_writer=None, val_writer=None):
             
             assert points.size(1) == npoints
             
-            points = train_transforms(points)
-            loss1, loss2 = base_model(points)
-            loss = loss1 + loss2    
+            # points = train_transforms(points)
+            # loss1, loss2 = base_model(points)
+            # loss = loss1 + loss2    
             
+            # try:
+            #     loss.backward()
+            #     # print("Using one GPU")
+            # except:
+            #     loss = loss.mean()
+            #     loss.backward()
+            #     # print("Using multi GPUs")
+
+            # if num_iter == config.step_per_update:
+            #     num_iter = 0
+            #     optimizer.step()
+            #     base_model.zero_grad()
+
+            points = train_transforms(points)
+            optimizer.zero_grad()
+            with autocast():
+                loss1, loss2 = base_model(points)
+                loss = loss1 + loss2
+
             try:
-                loss.backward()
-                # print("Using one GPU")
+                scaler.scale(loss).backward()
             except:
                 loss = loss.mean()
-                loss.backward()
-                # print("Using multi GPUs")
+                scaler.scale(loss).backward()
 
             if num_iter == config.step_per_update:
                 num_iter = 0
-                optimizer.step()
+                scaler.step(optimizer)
+                scaler.update()
                 base_model.zero_grad()
 
             if args.distributed:

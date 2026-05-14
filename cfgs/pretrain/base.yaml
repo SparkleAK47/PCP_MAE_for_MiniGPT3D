@@ -51,6 +51,6 @@ model: {
 
 
 npoints: 8192
-total_bs : 128
-step_per_update : 1
+total_bs : 32
+step_per_update : 4
 max_epoch : 300

@@ -15,6 +15,7 @@ from extensions.chamfer_dist import ChamferDistanceL1, ChamferDistanceL2
 from models.pos import get_pos_embed
 from .pointbert_mg.dvae import Encoder as MG_Encoder, Group as MG_Group
 from .pointbert_mg.misc import fps  # 如果 dvae 的 Group 依赖 fps，需确保可导入
+from torch.utils.checkpoint import checkpoint
 
 class Encoder(nn.Module):   ## Embedding module
     def __init__(self, encoder_channel):
@@ -451,7 +452,13 @@ class MaskTransformer(nn.Module):
         M = x_mask.shape[1]
         mask_pos_token = self.mask_pos_token.expand(batch_size, M, self.trans_dim)
         
-        x_vis, x_mask = self.blocks(x_vis, pos, x_mask, mask_pos_token)
+        # x_vis, x_mask = self.blocks(x_vis, pos, x_mask, mask_pos_token)
+        
+        def custom_blocks(x_vis, pos, x_mask, mask_pos_token):
+            return self.blocks(x_vis, pos, x_mask, mask_pos_token)
+
+        x_vis, x_mask = checkpoint(custom_blocks, x_vis, pos, x_mask, mask_pos_token, use_reentrant=False)
+
         x_vis = self.norm(x_vis)
         x_mask = self.norm(x_mask)
         
@@ -501,8 +508,8 @@ class PCP_MAE(nn.Module):
             nn.Linear(self.trans_dim, self.trans_dim),
             nn.LayerNorm(self.trans_dim),
             nn.ReLU(inplace=True),
-            nn.Linear(self.trans_dim, self.trans_dim),
-        )  
+            nn.Linear(self.trans_dim, 3),  # 输出 3D 坐标
+        )
         
         self.pred_loss = config.pred_loss
         if self.config.pred_pos_transformer_layer != 0:
@@ -536,7 +543,8 @@ class PCP_MAE(nn.Module):
             x_mask_without_pos = self.pred_pos_decoder(x_mask_without_pos)
         
         pos_rec = self.pred_pos_proj(x_mask_without_pos) # B, Mask, C -> B, Mask, C
-        gt_pos = get_pos_embed(self.trans_dim, center[mask].reshape(B, -1, 3))
+        # gt_pos = get_pos_embed(self.trans_dim, center[mask].reshape(B, -1, 3))
+        gt_pos = center[mask].reshape(B, -1, 3)  # 直接使用 3D 坐标
         if self.pred_loss == 'l2':
             loss2 = F.mse_loss(pos_rec, gt_pos.detach())    
         elif self.pred_loss == 'sml1':
@@ -552,8 +560,9 @@ class PCP_MAE(nn.Module):
             raise NotImplementedError
         
 
-        pos_emd_vis = self.MAE_encoder.pos_embed(get_pos_embed(self.trans_dim, center[~mask].reshape(B, -1, 3)))
-        
+        # pos_emd_vis = self.MAE_encoder.pos_embed(get_pos_embed(self.trans_dim, center[~mask].reshape(B, -1, 3)))
+        pos_emd_vis = self.MAE_encoder.pos_embed(center[~mask].reshape(B, -1, 3))
+
         if self.add_detach:
             pos_rec = self.MAE_encoder.pos_embed(pos_rec.detach())      
         else:
@@ -571,7 +580,7 @@ class PCP_MAE(nn.Module):
         rebuild_points = self.increase_dim(x_rec.transpose(1, 2)).transpose(1, 2).reshape(B * M, -1, 3)  # B M 1024
 
         gt_points = neighborhood[mask].reshape(B * M,-1,3)
-        loss1 = self.loss_func(rebuild_points, gt_points)
+        loss1 = self.loss_func(rebuild_points.float(), gt_points.float())
         
         if vis: #visualization
             vis_points = neighborhood[~mask].reshape(B * (self.num_group - M), -1, 3)

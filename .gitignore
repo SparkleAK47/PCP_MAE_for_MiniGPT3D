@@ -165,3 +165,8 @@ temp.sh
 data/*
 datasets/*
 !datasets/*.py
+
+
+ckpt_extract.py
+output.txt
+test.py
