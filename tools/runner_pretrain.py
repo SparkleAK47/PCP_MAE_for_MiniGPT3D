@@ -13,7 +13,7 @@ import numpy as np
 from torchvision import transforms
 from datasets import data_transforms
 from pointnet2_ops import pointnet2_utils
-from torch.cuda.amp import autocast, GradScaler
+from torch.cuda.amp import autocast
 
 class Acc_Metric:
     def __init__(self, acc = 0.):
@@ -104,7 +104,6 @@ def run_net(args, config, train_writer=None, val_writer=None):
     
     if args.resume:
         builder.resume_optimizer(optimizer, args, logger = logger)
-    scaler = GradScaler()
 
     # training
     base_model.zero_grad()
@@ -158,24 +157,23 @@ def run_net(args, config, train_writer=None, val_writer=None):
             #     base_model.zero_grad()
 
             points = train_transforms(points)
-            optimizer.zero_grad()
-            with autocast():
+            with autocast(dtype=torch.bfloat16):
                 loss1, loss2 = base_model(points)
                 loss = loss1 + loss2
 
             try:
-                scaler.scale(loss).backward()
+                loss.backward()
             except:
                 loss = loss.mean()
-                scaler.scale(loss).backward()
+                loss.backward()
 
             if num_iter == config.step_per_update:
                 num_iter = 0
-                scaler.unscale_(optimizer)
+                # 梯度裁剪放在 optimizer.step() 之前
                 torch.nn.utils.clip_grad_norm_(base_model.parameters(), max_norm=1.0)
-                scaler.step(optimizer)
-                scaler.update()
+                optimizer.step()
                 base_model.zero_grad()
+
 
             if args.distributed:
                 loss1 = dist_utils.reduce_tensor(loss1, args)
