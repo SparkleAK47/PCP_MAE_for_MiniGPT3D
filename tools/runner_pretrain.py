@@ -171,6 +171,8 @@ def run_net(args, config, train_writer=None, val_writer=None):
 
             if num_iter == config.step_per_update:
                 num_iter = 0
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(base_model.parameters(), max_norm=1.0)
                 scaler.step(optimizer)
                 scaler.update()
                 base_model.zero_grad()
@@ -222,7 +224,7 @@ def run_net(args, config, train_writer=None, val_writer=None):
         #         best_metrics = metrics
         #         builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-best', args, logger = logger)
         builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args, logger = logger)
-        if epoch % 25 == 0 and epoch >= 250:
+        if epoch % 25 == 0 and epoch != 0:
             builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, f'ckpt-epoch-{epoch:03d}', args,
                                     logger=logger)
         # if (config.max_epoch - epoch) < 10:

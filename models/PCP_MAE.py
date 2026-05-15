@@ -543,6 +543,7 @@ class PCP_MAE(nn.Module):
             x_mask_without_pos = self.pred_pos_decoder(x_mask_without_pos)
         
         pos_rec = self.pred_pos_proj(x_mask_without_pos) # B, Mask, C -> B, Mask, C
+        pos_rec = torch.nan_to_num(pos_rec, nan=0.0, posinf=1e4, neginf=-1e4) # 避免数值不稳定导致的 NaN 或 Inf
         # gt_pos = get_pos_embed(self.trans_dim, center[mask].reshape(B, -1, 3))
         gt_pos = center[mask].reshape(B, -1, 3)  # 直接使用 3D 坐标
         if self.pred_loss == 'l2':
