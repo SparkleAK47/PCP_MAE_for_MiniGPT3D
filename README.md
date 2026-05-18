@@ -1,3 +1,9 @@
+This project builds upon PCP-MAE for the encoder pretraining. Original repository: https://github.com/aHapBean/PCP-MAE.
+
+Force the model configuration to be consistent with MiniGPT-3D.
+
+AMP is enabled, supporting training on a single RTX 3090 graphics card, though the training cycle is relatively long. It is recommended to reduce the total number of epochs.
+
 # PCP-MAE (NeurIPS 2024 Spotlight)
 
 [![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/pcp-mae-learning-to-predict-centers-for-point/3d-point-cloud-classification-on-scanobjectnn)](https://paperswithcode.com/sota/3d-point-cloud-classification-on-scanobjectnn?p=pcp-mae-learning-to-predict-centers-for-point)
