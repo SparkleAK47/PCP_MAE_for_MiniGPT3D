@@ -4,6 +4,33 @@ Force the model configuration to be consistent with MiniGPT-3D.
 
 AMP is enabled, supporting training on a single RTX 3090 graphics card, though the training cycle is relatively long. It is recommended to reduce the total number of epochs.
 
+---
+
+## 本仓库说明
+
+本仓库是 PCP-MAE 的 **ShapeNet55-34 分支**，在 [官方实现](https://github.com/aHapBean/PCP-MAE) 基础上进行了以下适配，用于预训练点云编码器并接入 [MiniGPT-3D](https://github.com/TangYuan96/MiniGPT-3D)：
+
+| 项目 | 说明 |
+|------|------|
+| 数据 | ShapeNet55-34 点云（仅 3 维 xyz），8192 点 |
+| 模型 | MaskTransformer（cross-attention），配置与 MiniGPT-3D 的 patch 划分方式对齐：`group_size=32, num_group=512, trans_dim=384, depth=12, num_heads=6` |
+| 训练 | bfloat16 AMP，单卡 RTX 3090 可训练（`total_bs=32, step_per_update=4`） |
+| 下游 | 编码器权重导出后接入 MiniGPT-3D 四阶段训练（需 3ch→6ch 修复 + 补充 cls_token/cls_pos） |
+| 相关仓库 | **V1 / V2 / Point-MAE**（Objaverse 660K 预训练）代码位于 [PCP-MAE-with-Objaverse](https://github.com/SparkleAK47/PCP-MAE-f-M-3D-w-Objaverse) |
+
+### 文件索引
+
+| 路径 | 用途 |
+|------|------|
+| [`cfgs/pretrain/base.yaml`](cfgs/pretrain/base.yaml) | ShapeNet55-34 预训练配置 |
+| [`cfgs/dataset_configs/ShapeNet-55.yaml`](cfgs/dataset_configs/ShapeNet-55.yaml) | ShapeNet55-34 数据集路径配置 |
+| [`models/pointbert_mg/`](models/pointbert_mg/) | MiniGPT-3D 兼容的 PointTransformer 实现 |
+| [`ckpt_extract.py`](ckpt_extract.py) | 从 checkpoint 提取编码器权重（适用于 point_transformer encoder） |
+| [`tools/export_minigpt_encoder.py`](tools/export_minigpt_encoder.py) | V2 编码器导出脚本 |
+| [`note.txt`](note.txt) | 实验命令速查 |
+
+---
+
 # PCP-MAE (NeurIPS 2024 Spotlight)
 
 [![PWC](https://img.shields.io/endpoint.svg?url=https://paperswithcode.com/badge/pcp-mae-learning-to-predict-centers-for-point/3d-point-cloud-classification-on-scanobjectnn)](https://paperswithcode.com/sota/3d-point-cloud-classification-on-scanobjectnn?p=pcp-mae-learning-to-predict-centers-for-point)
@@ -90,6 +117,71 @@ To ensure a fair time comparison, the code for Point-MAE should be modified slig
 
 The checkpoints and logs have been released on [Google Drive](https://drive.google.com/drive/folders/18E04xV5r4GtjhLGJIc9Ulo1F5DuOTYU6?usp=drive_link). To fully reproduce our reported results, we recommend fine-tuning the pre-trained ckpt-300 with different random seeds (typically 8 different seeds) and recording the best performance which is also adopted by other peer methods (e.g. [Point-MAE](https://github.com/Pang-Yatian/Point-MAE) and [ReCon](https://github.com/qizekun/ReCon)). Occasionally, ckpt-275 may outperform ckpt-300, so we encourage you to try to fine-tune with both ckpt-300 and ckpt-275.
 
+---
+
+## 接入 MiniGPT-3D
+
+ShapeNet55-34 编码器（MaskTransformer，仅 3 维 xyz）训练完成后，需导出权重并修复后才能被 MiniGPT-3D（6 维 xyz+rgb 输入）加载。
+
+### 权重导出与修复
+
+```bash
+# 1. 手动提取 MaskTransformer 骨干权重（不含 cls_token/cls_pos，类似 V1）
+#    从 ckpt-last.pth 的 MAE_encoder 中提取 encoder/reduce_dim/pos_embed/blocks/norm 等键
+#    保存为 {'base_model': {...}} 格式 → pcpmae_ShapeNet.pth
+
+# 2. 复制到 MiniGPT-3D
+cp pcpmae_ShapeNet.pth /data/workspace/MiniGPT-3D/params_weight/pc_encoder/
+
+# 3. 修复：3ch → 6ch + 补充 cls_token/cls_pos
+cd /data/workspace/MiniGPT-3D
+python fix_pcpmae_shapenet.py \
+  --src params_weight/pc_encoder/pcpmae_ShapeNet.pth \
+  --dst params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth
+```
+
+修复内容：
+1. `encoder.first_conv.0.weight`：3 通道 → 6 通道（RGB 补零，等价于黑色输入）
+2. 缺失的 `cls_token` / `cls_pos`：随机初始化
+
+### MiniGPT-3D 四阶段训练
+
+将修复后的权重放入 `MiniGPT-3D/params_weight/pc_encoder/`，修改训练配置：
+
+```yaml
+# MiniGPT-3D/train_configs/MiniGPT_3D/stage_{1,2,3,4,5}.yaml
+model:
+  pc_encoder_ckpt: "./params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth"
+  freeze_pc: True       # 默认冻结编码器
+  # freeze_pc: False    # stage_5 可解冻
+```
+
+```bash
+cd /data/workspace/MiniGPT-3D
+export PYTHONPATH=$PWD
+export WANDB_MODE=disabled
+
+CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_1.yaml
+CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_2.yaml
+CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_3.yaml
+CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_4.yaml
+```
+
+### 编码器质量快速诊断
+
+```bash
+cd /data/workspace/MiniGPT-3D
+python point_model_VS_hybrid.py \
+  --ckpt-a ./params_weight/pc_encoder/point_model.pth \
+  --ckpt-b ./params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth \
+  --data-path ./data/modelnet40_data/modelnet40_test_8192pts_fps.dat \
+  --max-samples 2468
+```
+
+关注 cls / router 的 Same-sample cosine（应接近 1.0）和 kNN accuracy（应显著高于随机 ~2.5%）。
+
+---
+
 ## Requirements
 PyTorch >= 1.7.0 < 1.11.0;
 python >= 3.7;
@@ -127,12 +219,17 @@ pip install "git+https://github.com/erikwijmans/Pointnet2_PyTorch.git#egg=pointn
 We use ShapeNet, ScanObjectNN, ModelNet40, ShapeNetPart and S3DIS in this work. See [DATASET.md](./DATASET.md) for details.
 
 ## Pre-training
-To pretrain PCP-MAE on ShapeNet training set, run the following command. If you want to try different models or masking ratios etc., first create a new config file, and pass its path to --config.
+
+> **本仓库默认使用 ShapeNet55-34 数据集**（配置见 `cfgs/dataset_configs/ShapeNet-55.yaml`），模型为 MaskTransformer，配置已对齐 MiniGPT-3D。若需 Objaverse 660K 上的 V1/V2/Point-MAE 预训练，请前往 [PCP-MAE-with-Objaverse](https://github.com/SparkleAK47/PCP-MAE-f-M-3D-w-Objaverse)。
+
+To pretrain PCP-MAE on ShapeNet55-34 training set, run the following command. If you want to try different models or masking ratios etc., first create a new config file, and pass its path to --config.
 
 ```
 CUDA_VISIBLE_DEVICES=<GPU> python main.py --config cfgs/pretrain/base.yaml --exp_name <output_file_name>
 ```
 ## Fine-tuning
+
+> 以下为原始论文在 ScanObjectNN / ModelNet40 上的微调评测流程（使用 ShapeNet 预训练权重）。对于本仓库的 ShapeNet55-34 编码器，下游评测统一通过 MiniGPT-3D 进行（见上方「接入 MiniGPT-3D」章节）。
 
 Fine-tuning on ScanObjectNN, run:
 ```
