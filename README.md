@@ -16,18 +16,32 @@ AMP is enabled, supporting training on a single RTX 3090 graphics card, though t
 | 模型 | MaskTransformer（cross-attention），配置与 MiniGPT-3D 的 patch 划分方式对齐：`group_size=32, num_group=512, trans_dim=384, depth=12, num_heads=6` |
 | 训练 | bfloat16 AMP，单卡 RTX 3090 可训练（`total_bs=32, step_per_update=4`） |
 | 下游 | 编码器权重导出后接入 MiniGPT-3D 四阶段训练（需 3ch→6ch 修复 + 补充 cls_token/cls_pos） |
-| 相关仓库 | **V1 / V2 / Point-MAE**（Objaverse 660K 预训练）代码位于 [PCP-MAE-with-Objaverse](https://github.com/SparkleAK47/PCP-MAE-f-M-3D-w-Objaverse) |
+| 相关仓库 | **Objaverse 660K 预训练**（V1/V2/Point-MAE/MaskTransformer Point-MAE）代码位于 [PCP-MAE_with_Objaverse](../PCP-MAE_with_Objaverse) |
+
+### 快速开始
+
+```bash
+cd /data/workspace/PCP-MAE_with_ShapeNet
+
+# 单卡训练
+CUDA_VISIBLE_DEVICES=0 python main.py \
+    --config cfgs/pretrain/base.yaml \
+    --exp_name pcpmae_pretrain \
+    --seed 42
+```
 
 ### 文件索引
 
 | 路径 | 用途 |
 |------|------|
-| [`cfgs/pretrain/base.yaml`](cfgs/pretrain/base.yaml) | ShapeNet55-34 预训练配置 |
+| [`cfgs/pretrain/base.yaml`](cfgs/pretrain/base.yaml) | ShapeNet55-34 预训练配置（**唯一可用的预训练 config**） |
 | [`cfgs/dataset_configs/ShapeNet-55.yaml`](cfgs/dataset_configs/ShapeNet-55.yaml) | ShapeNet55-34 数据集路径配置 |
+| [`models/PCP_MAE.py`](models/PCP_MAE.py) | 模型定义（**仅含 MaskTransformer**，无 encoder_type 选择） |
 | [`models/pointbert_mg/`](models/pointbert_mg/) | MiniGPT-3D 兼容的 PointTransformer 实现 |
-| [`ckpt_extract.py`](ckpt_extract.py) | 从 checkpoint 提取编码器权重（适用于 point_transformer encoder） |
-| [`tools/export_minigpt_encoder.py`](tools/export_minigpt_encoder.py) | V2 编码器导出脚本 |
+| [`ckpt_extract.py`](ckpt_extract.py) | 权重提取脚本（MaskTransformer 无 cls，需手动补全后修复） |
 | [`note.txt`](note.txt) | 实验命令速查 |
+
+> **主文档**：全部实验流程、编码器变体说明、MiniGPT-3D 训练与评测的完整文档请参阅 [MiniGPT-3D README](../MiniGPT-3D/README.md)。
 
 ---
 
@@ -123,10 +137,12 @@ The checkpoints and logs have been released on [Google Drive](https://drive.goog
 
 ShapeNet55-34 编码器（MaskTransformer，仅 3 维 xyz）训练完成后，需导出权重并修复后才能被 MiniGPT-3D（6 维 xyz+rgb 输入）加载。
 
-### 权重导出与修复
+> **完整流程**（包括权重导出、修复、四阶段训练、评测）请参阅 **[MiniGPT-3D 主 README](../MiniGPT-3D/README.md)**，本文档仅保留简要步骤。
+
+### 权重导出与修复（摘要）
 
 ```bash
-# 1. 手动提取 MaskTransformer 骨干权重（不含 cls_token/cls_pos，类似 V1）
+# 1. 手动提取 MaskTransformer 骨干权重（不含 cls_token/cls_pos）
 #    从 ckpt-last.pth 的 MAE_encoder 中提取 encoder/reduce_dim/pos_embed/blocks/norm 等键
 #    保存为 {'base_model': {...}} 格式 → pcpmae_ShapeNet.pth
 
@@ -144,41 +160,7 @@ python fix_pcpmae_shapenet.py \
 1. `encoder.first_conv.0.weight`：3 通道 → 6 通道（RGB 补零，等价于黑色输入）
 2. 缺失的 `cls_token` / `cls_pos`：随机初始化
 
-### MiniGPT-3D 四阶段训练
-
-将修复后的权重放入 `MiniGPT-3D/params_weight/pc_encoder/`，修改训练配置：
-
-```yaml
-# MiniGPT-3D/train_configs/MiniGPT_3D/stage_{1,2,3,4,5}.yaml
-model:
-  pc_encoder_ckpt: "./params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth"
-  freeze_pc: True       # 默认冻结编码器
-  # freeze_pc: False    # stage_5 可解冻
-```
-
-```bash
-cd /data/workspace/MiniGPT-3D
-export PYTHONPATH=$PWD
-export WANDB_MODE=disabled
-
-CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_1.yaml
-CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_2.yaml
-CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_3.yaml
-CUDA_VISIBLE_DEVICES=0 python train.py --cfg-path ./train_configs/MiniGPT_3D/stage_4.yaml
-```
-
-### 编码器质量快速诊断
-
-```bash
-cd /data/workspace/MiniGPT-3D
-python point_model_VS_hybrid.py \
-  --ckpt-a ./params_weight/pc_encoder/point_model.pth \
-  --ckpt-b ./params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth \
-  --data-path ./data/modelnet40_data/modelnet40_test_8192pts_fps.dat \
-  --max-samples 2468
-```
-
-关注 cls / router 的 Same-sample cosine（应接近 1.0）和 kNN accuracy（应显著高于随机 ~2.5%）。
+后续 MiniGPT-3D 训练与评测流程见 **[MiniGPT-3D 主 README §5–§7](../MiniGPT-3D/README.md)**。
 
 ---
 
@@ -220,7 +202,8 @@ We use ShapeNet, ScanObjectNN, ModelNet40, ShapeNetPart and S3DIS in this work. 
 
 ## Pre-training
 
-> **本仓库默认使用 ShapeNet55-34 数据集**（配置见 `cfgs/dataset_configs/ShapeNet-55.yaml`），模型为 MaskTransformer，配置已对齐 MiniGPT-3D。若需 Objaverse 660K 上的 V1/V2/Point-MAE 预训练，请前往 [PCP-MAE-with-Objaverse](https://github.com/SparkleAK47/PCP-MAE-f-M-3D-w-Objaverse)。
+> **本仓库仅支持 ShapeNet55-34 预训练**（配置见 `cfgs/dataset_configs/ShapeNet-55.yaml`），模型为 MaskTransformer（cross-attention），配置已对齐 MiniGPT-3D。
+> 若需 **Objaverse 660K** 上的 V1/V2/Point-MAE/MaskTransformer Point-MAE 预训练，请前往同级目录的 **[PCP-MAE_with_Objaverse](../PCP-MAE_with_Objaverse)** 仓库。
 
 To pretrain PCP-MAE on ShapeNet55-34 training set, run the following command. If you want to try different models or masking ratios etc., first create a new config file, and pass its path to --config.
 

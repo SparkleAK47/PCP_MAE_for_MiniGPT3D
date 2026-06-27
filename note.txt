@@ -1,1 +1,8 @@
+# PCP-MAE ShapeNet55-34 预训练
+# 单卡 RTX 3090: total_bs=32, step_per_update=4, bfloat16 AMP
 CUDA_VISIBLE_DEVICES=0 python main.py --config cfgs/pretrain/base.yaml --exp_name pcpmae_pretrain
+
+# 多卡分布式训练
+# CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --nproc_per_node=8 main.py --config cfgs/pretrain/base.yaml --exp_name pcpmae_pretrain --launcher pytorch
+
+# 权重导出后需用 MiniGPT-3D/fix_pcpmae_shapenet.py 修复（3ch→6ch + 补充 cls_token/cls_pos）

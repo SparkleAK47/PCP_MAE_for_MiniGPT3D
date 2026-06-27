@@ -335,7 +335,10 @@ class MaskTransformer(nn.Module):
         # embedding
         self.encoder_dims =  config.transformer_config.encoder_dims
         # 使用 MiniGPT-3D 的 Encoder (输出 256)
-        self.encoder = MG_Encoder(encoder_channel = self.encoder_dims)
+        self.encoder = MG_Encoder(
+            encoder_channel = self.encoder_dims,
+            point_input_dims = getattr(config, 'point_dims', 3),
+        )
         # 新增：将 256 维投影到 trans_dim (384) 的线性层
         self.reduce_dim = nn.Linear(self.encoder_dims, self.trans_dim)
 
