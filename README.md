@@ -2,7 +2,7 @@ This project builds upon PCP-MAE for the encoder pretraining. Original repositor
 
 Force the model configuration to be consistent with MiniGPT-3D.
 
-AMP is enabled, supporting training on a single RTX 3090 graphics card, though the training cycle is relatively long. It is recommended to reduce the total number of epochs.
+AMP (bfloat16) is enabled. Training has been migrated to RTX 5090 (conda environment `mae5090`); RTX 3090 (environment `pcpmae`) is still supported. Training strategy: **no early stopping** — use a fixed `max_epoch = 300` so the cosine annealing schedule runs to completion (see the Pre-training section below).
 
 ---
 
@@ -14,8 +14,8 @@ AMP is enabled, supporting training on a single RTX 3090 graphics card, though t
 |------|------|
 | 数据 | ShapeNet55-34 点云（仅 3 维 xyz），8192 点 |
 | 模型 | MaskTransformer（cross-attention），配置与 MiniGPT-3D 的 patch 划分方式对齐：`group_size=32, num_group=512, trans_dim=384, depth=12, num_heads=6` |
-| 训练 | bfloat16 AMP，单卡 RTX 3090 可训练（`total_bs=32, step_per_update=4`） |
-| 下游 | 编码器权重导出后接入 MiniGPT-3D 四阶段训练（需 3ch→6ch 修复 + 补充 cls_token/cls_pos） |
+| 训练 | bfloat16 AMP，单卡 RTX 5090（`mae5090`）或 RTX 3090（`pcpmae`）可训练（`total_bs=32, step_per_update=4`），`max_epoch=300`，不使用早停 |
+| 下游 | 编码器权重导出（`ckpt_extract.py` 自动补 cls）后接入 MiniGPT-3D 四阶段训练（需 3ch→6ch 修复，见「权重导出与修复」） |
 | 相关仓库 | **Objaverse 660K 预训练**（V1/V2/Point-MAE/MaskTransformer Point-MAE）代码位于 [PCP-MAE_with_Objaverse](../PCP-MAE_with_Objaverse) |
 
 ### 快速开始
@@ -25,7 +25,7 @@ cd /data/workspace/PCP-MAE_with_ShapeNet
 
 # 单卡训练
 CUDA_VISIBLE_DEVICES=0 python main.py \
-    --config cfgs/pretrain/base.yaml \
+    --config "cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml" \
     --exp_name pcpmae_pretrain \
     --seed 42
 ```
@@ -34,11 +34,11 @@ CUDA_VISIBLE_DEVICES=0 python main.py \
 
 | 路径 | 用途 |
 |------|------|
-| [`cfgs/pretrain/base.yaml`](cfgs/pretrain/base.yaml) | ShapeNet55-34 预训练配置（**唯一可用的预训练 config**） |
+| [`cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml`](cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml) | ShapeNet55-34 预训练配置（**唯一可用的预训练 config**） |
 | [`cfgs/dataset_configs/ShapeNet-55.yaml`](cfgs/dataset_configs/ShapeNet-55.yaml) | ShapeNet55-34 数据集路径配置 |
 | [`models/PCP_MAE.py`](models/PCP_MAE.py) | 模型定义（**仅含 MaskTransformer**，无 encoder_type 选择） |
 | [`models/pointbert_mg/`](models/pointbert_mg/) | MiniGPT-3D 兼容的 PointTransformer 实现 |
-| [`ckpt_extract.py`](ckpt_extract.py) | 权重提取脚本（MaskTransformer 无 cls，需手动补全后修复） |
+| [`ckpt_extract.py`](ckpt_extract.py) | 通用权重提取脚本（自动补齐 cls_token/cls_pos；导出后仍需 3ch→6ch 修复，见下方章节） |
 | [`note.txt`](note.txt) | 实验命令速查 |
 
 > **主文档**：全部实验流程、编码器变体说明、MiniGPT-3D 训练与评测的完整文档请参阅 [MiniGPT-3D README](../MiniGPT-3D/README.md)。
@@ -115,7 +115,7 @@ To ensure a fair time comparison, the code for Point-MAE should be modified slig
 ## PCP-MAE Models
 | Task              | Dataset        | Config                                                               | Acc.       | Checkpoints Download                                                                                     |
 |-------------------|----------------|----------------------------------------------------------------------|------------|----------------------------------------------------------------------------------------------------------|
-| Pre-training      | ShapeNet       | [base.yaml](cfgs/pretrain/base.yaml)                        | N.A.       | [Pre-train](https://drive.google.com/drive/folders/1smQMWBBEdMOXVAzIBs3xCBrcyQDg8_GS?usp=drive_link)           |
+| Pre-training      | ShapeNet       | [[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml](cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml)                        | N.A.       | [Pre-train](https://drive.google.com/drive/folders/1smQMWBBEdMOXVAzIBs3xCBrcyQDg8_GS?usp=drive_link)           |
 | Classification    | ScanObjectNN   | [finetune_scan_objbg.yaml](./cfgs/finetune_scan_objbg.yaml)     | 95.52%     | [OBJ_BG](https://drive.google.com/drive/folders/1He3bUfXJ36nwAcGbQE4I9tOUnxjEmfae?usp=drive_link)          |
 | Classification    | ScanObjectNN   | [finetune_scan_objonly.yaml](./cfgs/finetune_scan_objonly.yaml) | 94.32%     | [OBJ_ONLY](https://drive.google.com/drive/folders/1xuJlAwSYMwc0bTKvnzaoePggMrLqQw3r?usp=drive_link)        |
 | Classification    | ScanObjectNN   | [finetune_scan_hardest.yaml](./cfgs/finetune_scan_hardest.yaml) | 90.35%     | [PB_T50_RS](https://drive.google.com/drive/folders/1YWJrThywU6G4yoUn4-GvtnHH_bi_Uprp?usp=drive_link)       |
@@ -139,26 +139,35 @@ ShapeNet55-34 编码器（MaskTransformer，仅 3 维 xyz）训练完成后，�
 
 > **完整流程**（包括权重导出、修复、四阶段训练、评测）请参阅 **[MiniGPT-3D 主 README](../MiniGPT-3D/README.md)**，本文档仅保留简要步骤。
 
-### 权重导出与修复（摘要）
+### 权重导出与修复
 
 ```bash
-# 1. 手动提取 MaskTransformer 骨干权重（不含 cls_token/cls_pos）
-#    从 ckpt-last.pth 的 MAE_encoder 中提取 encoder/reduce_dim/pos_embed/blocks/norm 等键
-#    保存为 {'base_model': {...}} 格式 → pcpmae_ShapeNet.pth
+# 1. 导出（ckpt_extract.py 自动补齐 cls_token/cls_pos，输出 160 个键，{'base_model': ...} 格式）
+python ckpt_extract.py \
+  --ckpt "experiments/[ShapeNet55-34]PCP‑MAE+MaskTransformer/pretrain/pcpmae_pretrain/ckpt-last.pth" \
+  --out pcpmae_ShapeNet.pth
 
 # 2. 复制到 MiniGPT-3D
 cp pcpmae_ShapeNet.pth /data/workspace/MiniGPT-3D/params_weight/pc_encoder/
 
-# 3. 修复：3ch → 6ch + 补充 cls_token/cls_pos
+# 3. 修复维度失配：3ch → 6ch（cls 已在第 1 步生成，此步为 no-op 校验）
 cd /data/workspace/MiniGPT-3D
 python fix_pcpmae_shapenet.py \
   --src params_weight/pc_encoder/pcpmae_ShapeNet.pth \
   --dst params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth
 ```
 
-修复内容：
-1. `encoder.first_conv.0.weight`：3 通道 → 6 通道（RGB 补零，等价于黑色输入）
-2. 缺失的 `cls_token` / `cls_pos`：随机初始化
+维度失配细节（ShapeNet55-34 权重与其他编码器的唯一差异）：
+
+| 项目 | 官方/其他编码器 | ShapeNet55-34 预训练导出 | 修复后 |
+|------|------------------|----------------------|------|
+| `encoder.first_conv.0.weight` | `(128, 6, 1)` | `(128, 3, 1)`（仅 xyz） | `(128, 6, 1)` |
+| `encoder.cls_token` | 有 | **缺失** | 第 1 步自动生成（trunc_normal，std=0.02） |
+| `encoder.cls_pos` | 有 | **缺失** | 第 1 步自动生成 |
+
+- `first_conv` 为 1×1 卷积：RGB 3 通道补零，等价于黑色输入约定（MiniGPT-3D 对无 RGB 的 ShapeNet 样本的默认行为）。
+- `fix_pcpmae_shapenet.py` 自带一致性检查：对照 `point_model.pth`（官方 ULIP-2）报告 missing / unexpected / 形状失配的键，修复后应全部通过。
+- 当前已导出权重归档在 `MiniGPT-3D/params_weight/pc_encoder/old/`（`pcpmae_ShapeNet.pth` / `pcpmae_ShapeNet_fixed.pth`）；预训练权重归档在 `/data/datasets/PCP_checkpoint/Early-Stopping/[ShapeNet55-34]PCP‑MAE+MaskTransformer/`。
 
 后续 MiniGPT-3D 训练与评测流程见 **[MiniGPT-3D 主 README §5–§7](../MiniGPT-3D/README.md)**。
 
@@ -195,6 +204,8 @@ python setup.py install --user
 pip install "git+https://github.com/erikwijmans/Pointnet2_PyTorch.git#egg=pointnet2_ops&subdirectory=pointnet2_ops_lib"
 ```
 
+> 注：当前预训练流程只依赖 `chamfer_dist`（loss=cdl2），未使用 `emd` 扩展。在 `mae5090` 环境（RTX 5090）下直接使用纯 PyTorch 实现即可，**无需编译**（环境搭建详见 [PCP-MAE_with_Objaverse README](../PCP-MAE_with_Objaverse/README.md) 第 1 节）；以上编译步骤仅适用于历史 `pcpmae`（RTX 3090）环境。
+
 
 ## Datasets
 
@@ -208,8 +219,10 @@ We use ShapeNet, ScanObjectNN, ModelNet40, ShapeNetPart and S3DIS in this work. 
 To pretrain PCP-MAE on ShapeNet55-34 training set, run the following command. If you want to try different models or masking ratios etc., first create a new config file, and pass its path to --config.
 
 ```
-CUDA_VISIBLE_DEVICES=<GPU> python main.py --config cfgs/pretrain/base.yaml --exp_name <output_file_name>
+CUDA_VISIBLE_DEVICES=<GPU> python main.py --config "cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml" --exp_name <output_file_name>
 ```
+
+训练策略：**不使用早停**；固定 `max_epoch`（本仓库默认 300，且 `scheduler.kwargs.epochs` 需与之相同），让余弦退火调度跑完整个周期。输出目录为 `experiments/[ShapeNet55-34]PCP‑MAE+MaskTransformer/pretrain/<output_file_name>/`。
 ## Fine-tuning
 
 > 以下为原始论文在 ScanObjectNN / ModelNet40 上的微调评测流程（使用 ShapeNet 预训练权重）。对于本仓库的 ShapeNet55-34 编码器，下游评测统一通过 MiniGPT-3D 进行（见上方「接入 MiniGPT-3D」章节）。
@@ -262,7 +275,7 @@ python main.py --ckpts <path/to/pre-trained/model> \
 ## Visualization
 Simple visualization, run:
 ```
-python main_vis.py --config cfgs/pretrain/base.yaml --exp_name final_vis \
+python main_vis.py --config "cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml" --exp_name final_vis \
 --ckpts <path/to/pre-trained/model> --test
 ```
 

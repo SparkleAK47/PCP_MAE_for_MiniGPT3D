@@ -1,8 +1,17 @@
 # PCP-MAE ShapeNet55-34 预训练
-# 单卡 RTX 3090: total_bs=32, step_per_update=4, bfloat16 AMP
-CUDA_VISIBLE_DEVICES=0 python main.py --config cfgs/pretrain/base.yaml --exp_name pcpmae_pretrain
+# 单卡: total_bs=32, step_per_update=4, bfloat16 AMP
+# 环境: conda activate mae5090（RTX 5090）或 pcpmae（RTX 3090）
+# 训练策略: 不使用早停; 固定 max_epoch=300（scheduler.kwargs.epochs 同值）, 让余弦退火跑完
+
+CUDA_VISIBLE_DEVICES=0 python main.py --config "cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml" --exp_name pcpmae_pretrain --seed 42
 
 # 多卡分布式训练
-# CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --nproc_per_node=8 main.py --config cfgs/pretrain/base.yaml --exp_name pcpmae_pretrain --launcher pytorch
+# CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python -m torch.distributed.launch --nproc_per_node=8 main.py --config "cfgs/pretrain/[ShapeNet55-34]PCP‑MAE+MaskTransformer.yaml" --exp_name pcpmae_pretrain --launcher pytorch
 
-# 权重导出后需用 MiniGPT-3D/fix_pcpmae_shapenet.py 修复（3ch→6ch + 补充 cls_token/cls_pos）
+# 权重导出（自动补 cls_token/cls_pos, 160 键）
+python ckpt_extract.py --ckpt "experiments/[ShapeNet55-34]PCP‑MAE+MaskTransformer/pretrain/pcpmae_pretrain/ckpt-last.pth" --out pcpmae_ShapeNet.pth
+cp pcpmae_ShapeNet.pth /data/workspace/MiniGPT-3D/params_weight/pc_encoder/
+
+# 维度失配修复（3ch→6ch; cls 已在导出时生成, 此步为 no-op 校验; 完整流程见 README「权重导出与修复」）
+cd /data/workspace/MiniGPT-3D
+python fix_pcpmae_shapenet.py --src params_weight/pc_encoder/pcpmae_ShapeNet.pth --dst params_weight/pc_encoder/pcpmae_ShapeNet_fixed.pth
